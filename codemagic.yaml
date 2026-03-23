@@ -1,0 +1,87 @@
+workflows:
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # RELEASE BUILD — self-signed APK, ready to sideload on any Android TV
+  # No pre-uploaded keystore needed — a release keystore is generated on the fly.
+  #
+  # Required env var in Codemagic UI → Environment variables:
+  #   • EXPO_PUBLIC_API_URL  — your deployed Replit URL (no trailing slash)
+  #                            e.g. https://hooray-iptv-controller.replit.app
+  # ─────────────────────────────────────────────────────────────────────────────
+  android-tv-apk:
+    name: Hooray TV - Android TV APK
+    max_build_duration: 60
+    environment:
+      vars:
+        PACKAGE_NAME: "com.hooraytv.client"
+        EXPO_PUBLIC_API_URL: "https://hooray-iptv-controller.replit.app"
+      node: 20.18.0
+      java: 17
+
+    scripts:
+
+      - name: Install Expo CLI
+        script: |
+          npm install -g @expo/cli
+
+      - name: Install dependencies
+        script: |
+          cp package.standalone.json package.json
+          npm install
+
+      - name: Prebuild Android project
+        script: |
+          EXPO_PUBLIC_API_URL=$EXPO_PUBLIC_API_URL \
+          npx expo prebuild --platform android --clean --no-install
+
+      - name: Inject TV banner icon
+        script: |
+          for DIR in drawable drawable-mdpi drawable-hdpi drawable-xhdpi drawable-xxhdpi drawable-xxxhdpi; do
+            mkdir -p $CM_BUILD_DIR/android/app/src/main/res/$DIR
+            cp $CM_BUILD_DIR/assets/images/tv-banner.png \
+               $CM_BUILD_DIR/android/app/src/main/res/$DIR/banner.png
+          done
+          MANIFEST=$CM_BUILD_DIR/android/app/src/main/AndroidManifest.xml
+          if ! grep -q 'android:banner' $MANIFEST; then
+            sed -i 's|<application|<application android:banner="@drawable/banner"|' $MANIFEST
+          fi
+          echo "Banner injected."
+
+      - name: Generate release keystore
+        script: |
+          keytool -genkeypair \
+            -alias hooraytv \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -keystore $CM_BUILD_DIR/android/app/hooraytv.keystore \
+            -storepass hooraytv123 \
+            -keypass hooraytv123 \
+            -dname "CN=HoorayTV, OU=TV, O=HoorayTV, L=KL, S=KL, C=MY" \
+            -noprompt
+
+      - name: Build release APK
+        script: |
+          cd $CM_BUILD_DIR/android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file=$CM_BUILD_DIR/android/app/hooraytv.keystore \
+            -Pandroid.injected.signing.store.password=hooraytv123 \
+            -Pandroid.injected.signing.key.alias=hooraytv \
+            -Pandroid.injected.signing.key.password=hooraytv123
+
+      - name: Copy APK to output
+        script: |
+          cp $CM_BUILD_DIR/android/app/build/outputs/apk/release/app-release.apk \
+             $CM_BUILD_DIR/hooray-tv.apk
+
+    artifacts:
+      - hooray-tv.apk
+
+    publishing:
+      email:
+        recipients:
+          - your@email.com
+        notify:
+          success: true
+          failure: true
